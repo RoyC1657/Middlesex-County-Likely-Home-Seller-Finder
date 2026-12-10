@@ -1,115 +1,104 @@
 -- schema.sql
 -- Data Management Project - NJ Likely Seller Project
 -- Roy Corella
--- Database is Azure SQL so this uses T-SQL
--- Data comes from the Middlesex County tax list (MiddlesexTaxList.dbf) from NJGIN
+-- Database is SQLite (built into Python)
+-- Data comes from the Rutgers MOD IV database, Middlesex County, residential homes, 2024 and 2025
 
 
-
--- this is where the raw data goes first, everything is text so nothing fails when loading
--- after this we clean it and move it into the real tables
-CREATE TABLE stg_tax_list (
-    GIS_PIN      NVARCHAR(50),
-    CD_CODE      NVARCHAR(10),
-    BLOCK        NVARCHAR(20),
-    LOT          NVARCHAR(20),
-    QUALIFIER    NVARCHAR(20),
-    PROP_CLASS   NVARCHAR(10),
-    COUNTY       NVARCHAR(50),
-    MUN_NAME     NVARCHAR(100),
-    PROP_LOC     NVARCHAR(200),
-    ST_ADDRESS   NVARCHAR(200),
-    CITY_STATE   NVARCHAR(100),
-    ZIP_CODE     NVARCHAR(20),
-    LAND_VAL     NVARCHAR(30),
-    IMPRVT_VAL   NVARCHAR(30),
-    NET_VALUE    NVARCHAR(30),
-    LAST_YR_TX   NVARCHAR(30),
-    BLDG_DESC    NVARCHAR(100),
-    LAND_DESC    NVARCHAR(100),
-    CALC_ACRE    NVARCHAR(30),
-    BLDG_CLASS   NVARCHAR(20),
-    DEED_BOOK    NVARCHAR(20),
-    DEED_PAGE    NVARCHAR(20),
-    DEED_DATE    NVARCHAR(30),
-    YR_CONSTR    NVARCHAR(10),
-    SALES_CODE   NVARCHAR(10),
-    SALE_PRICE   NVARCHAR(30),
-    DWELL        NVARCHAR(10),
-    COMM_DWELL   NVARCHAR(10),
-    ZIP5         NVARCHAR(10)
-);
-
-
--- municipalities table
+-- towns table
 -- one row for each town
--- equalization ratio will be added later, it is used to estimate market value
-CREATE TABLE municipalities (
-    cd_code             CHAR(4)        NOT NULL PRIMARY KEY,  -- town code like 1201
-    mun_name            NVARCHAR(100)  NOT NULL,
-    county              NVARCHAR(50)   NOT NULL,
-    equalization_ratio  DECIMAL(6,2)   NULL,
-    CONSTRAINT chk_eq_ratio CHECK (equalization_ratio IS NULL OR equalization_ratio BETWEEN 1 AND 300)
+CREATE TABLE towns (
+    town_code   TEXT PRIMARY KEY,     -- like 1201
+    town_name   TEXT NOT NULL
 );
 
 
 -- parcels table
--- one row for each property
--- gis_pin is the same as PAMS_PIN in the parcels shapefile so we can join them
+-- one row for each home, stuff about the home that doesnt really change
 CREATE TABLE parcels (
-    gis_pin      NVARCHAR(50)   NOT NULL PRIMARY KEY,
-    cd_code      CHAR(4)        NOT NULL,
-    block        NVARCHAR(20)   NOT NULL,
-    lot          NVARCHAR(20)   NOT NULL,
-    qualifier    NVARCHAR(20)   NULL,      -- mostly blank, used for condos
-    prop_class   NVARCHAR(10)   NOT NULL,  -- 2 is residential
-    prop_loc     NVARCHAR(200)  NULL,      -- address of the property
-    calc_acre    DECIMAL(10,4)  NULL,
-    yr_constr    SMALLINT       NULL,      -- year built, 0 in the data becomes NULL
-    bldg_desc    NVARCHAR(100)  NULL,
-    dwell        SMALLINT       NULL,
-    CONSTRAINT fk_parcels_muni FOREIGN KEY (cd_code) REFERENCES municipalities(cd_code),
-    CONSTRAINT chk_yr_constr CHECK (yr_constr IS NULL OR yr_constr BETWEEN 1700 AND 2030),
-    CONSTRAINT chk_acre CHECK (calc_acre IS NULL OR calc_acre >= 0)
+    gis_pin            TEXT PRIMARY KEY,      -- unique ID for each property
+    town_code          TEXT NOT NULL,
+    property_address   TEXT,
+    home_type          TEXT,                  -- single family, townhouse, etc
+    year_built         INTEGER,
+    FOREIGN KEY (town_code) REFERENCES towns(town_code),
+    CHECK (year_built IS NULL OR year_built BETWEEN 1700 AND 2025)
 );
 
 
 -- assessments table
--- one row for each property for each tax year
--- I put tax_year in the primary key so I can add more years later
+-- one row for each home for each tax year
+-- tax_year is part of the primary key so I can add more years later
 -- the owner mailing address is here because it can change every year
 CREATE TABLE assessments (
-    gis_pin           NVARCHAR(50)   NOT NULL,
-    tax_year          SMALLINT       NOT NULL,
-    land_val          DECIMAL(14,2)  NOT NULL,
-    imprvt_val        DECIMAL(14,2)  NOT NULL,
-    net_value         DECIMAL(14,2)  NOT NULL,
-    last_yr_tax       DECIMAL(14,2)  NULL,
-    mail_street       NVARCHAR(200)  NULL,  -- owner mailing address
-    mail_city_state   NVARCHAR(100)  NULL,
-    mail_zip          NVARCHAR(10)   NULL,
-    CONSTRAINT pk_assessments PRIMARY KEY (gis_pin, tax_year),
-    CONSTRAINT fk_assess_parcel FOREIGN KEY (gis_pin) REFERENCES parcels(gis_pin),
-    CONSTRAINT chk_vals CHECK (land_val >= 0 AND imprvt_val >= 0 AND net_value >= 0),
-    CONSTRAINT chk_tax CHECK (last_yr_tax IS NULL OR last_yr_tax >= 0)
+    gis_pin            TEXT NOT NULL,
+    tax_year           INTEGER NOT NULL,
+    land_value         REAL,
+    building_value     REAL,
+    total_value        REAL,
+    mail_street        TEXT,      -- owner mailing address
+    mail_city_state    TEXT,
+    mail_state         TEXT,
+    absentee_owner     INTEGER,   -- 1 = owner doesnt live there
+    senior_owner       INTEGER,
+    veteran_owner      INTEGER,
+    PRIMARY KEY (gis_pin, tax_year),
+    FOREIGN KEY (gis_pin) REFERENCES parcels(gis_pin),
+    CHECK (land_value >= 0 AND building_value >= 0 AND total_value >= 0),
+    CHECK (absentee_owner IN (0, 1))
 );
 
 
 -- sales table
 -- one row for each sale
--- I am keeping the $0 and $1 sales instead of deleting them
--- is_usable will mark if it was a real sale or not
+-- I keep $0 and $1 sales and use is_real_sale to mark them instead of deleting
 CREATE TABLE sales (
-    sale_id      INT IDENTITY(1,1) PRIMARY KEY,  -- auto number
-    gis_pin      NVARCHAR(50)   NOT NULL,
-    deed_date    DATE           NOT NULL,
-    sale_price   DECIMAL(14,2)  NOT NULL,
-    sales_code   NVARCHAR(10)   NULL,
-    deed_book    NVARCHAR(20)   NULL,
-    deed_page    NVARCHAR(20)   NULL,
-    is_usable    BIT            NOT NULL DEFAULT 0,  -- 1 = real sale, 0 = not
-    CONSTRAINT fk_sales_parcel FOREIGN KEY (gis_pin) REFERENCES parcels(gis_pin),
-    CONSTRAINT chk_price CHECK (sale_price >= 0),
-    CONSTRAINT chk_deed_date CHECK (deed_date >= '1900-01-01'),
-    CONSTRAINT uq_sale UNIQUE (gis_pin, deed_date, deed_book, deed_page)  -- stops duplicate sales
+    sale_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    gis_pin        TEXT NOT NULL,
+    deed_date      TEXT NOT NULL,       -- YYYY-MM-DD
+    sale_price     REAL,
+    is_real_sale   INTEGER NOT NULL,    -- 1 = sold for more than $1000
+    FOREIGN KEY (gis_pin) REFERENCES parcels(gis_pin),
+    CHECK (sale_price IS NULL OR sale_price >= 0),
+    CHECK (deed_date >= '1900-01-01'),
+    UNIQUE (gis_pin, deed_date)        -- stops the same sale from being added twice
 );
+
+
+-- seller scores from the random forest model
+CREATE TABLE seller_scores (
+    gis_pin        TEXT PRIMARY KEY,
+    seller_score   REAL NOT NULL,
+    FOREIGN KEY (gis_pin) REFERENCES parcels(gis_pin),
+    CHECK (seller_score BETWEEN 0 AND 1)
+);
+
+
+-- view that puts the features and the label together
+-- years owned and out of state are worked out here in SQL
+CREATE VIEW vw_seller_features AS
+SELECT
+    p.gis_pin,
+    t.town_name,
+    p.home_type,
+    a.total_value,
+    a.absentee_owner,
+    CASE WHEN a.mail_state IS NOT NULL AND a.mail_state <> 'NJ' THEN 1 ELSE 0 END AS out_of_state,
+    a.senior_owner,
+    a.veteran_owner,
+    2024 - p.year_built AS home_age,
+    -- last sale before 2024
+    (SELECT 2024 - CAST(substr(MAX(s.deed_date), 1, 4) AS INTEGER)
+       FROM sales s
+      WHERE s.gis_pin = p.gis_pin AND s.deed_date < '2024-01-01') AS years_owned,
+    -- did it have a real sale in 2024
+    CASE WHEN EXISTS (SELECT 1 FROM sales s
+                       WHERE s.gis_pin = p.gis_pin
+                         AND s.deed_date BETWEEN '2024-01-01' AND '2024-12-31'
+                         AND s.is_real_sale = 1)
+         THEN 1 ELSE 0 END AS sold_2024,
+    sc.seller_score
+FROM parcels p
+JOIN towns t ON p.town_code = t.town_code
+JOIN assessments a ON p.gis_pin = a.gis_pin AND a.tax_year = 2024
+LEFT JOIN seller_scores sc ON p.gis_pin = sc.gis_pin;
